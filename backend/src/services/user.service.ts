@@ -19,9 +19,12 @@ const userSelect = {
   tempatLahir: true,
   tanggalLahir: true,
   createdAt: true,
-  roles: { include: { role: { select: { name: true } } } },
-  password: false,
-};
+  roles: {
+    select: {
+      role: { select: { name: true } },
+    },
+  },
+} as const;
 
 export const userService = {
   async findAll(params: {
@@ -38,9 +41,9 @@ export const userService = {
       ...(status && { status }),
       ...(search && {
         OR: [
-          { name: { contains: search, mode: "insensitive" as const } },
-          { email: { contains: search, mode: "insensitive" as const } },
-          { fullName: { contains: search, mode: "insensitive" as const } },
+          { name: { contains: search } },
+          { email: { contains: search } },
+          { fullName: { contains: search } },
         ],
       }),
       ...(role && { roles: { some: { role: { name: role } } } }),
@@ -52,10 +55,7 @@ export const userService = {
         skip,
         take: limit,
         orderBy: { createdAt: "desc" },
-        select: {
-          ...userSelect,
-          password: false,
-        },
+        select: userSelect,
       }),
       prisma.user.count({ where }),
     ]);
@@ -66,7 +66,7 @@ export const userService = {
   async findById(id: number) {
     const user = await prisma.user.findUnique({
       where: { id },
-      select: { ...userSelect, password: false },
+      select: userSelect,
     });
     if (!user) throw new Error("User not found");
     return user;
@@ -95,7 +95,7 @@ export const userService = {
 
     return prisma.user.findUnique({
       where: { id },
-      select: { ...userSelect, password: false },
+      select: userSelect,
     });
   },
 
@@ -122,7 +122,7 @@ export const userService = {
           ? new Date(data.tanggalLahir)
           : undefined,
       },
-      select: { ...userSelect, password: false },
+      select: userSelect,
     });
   },
 

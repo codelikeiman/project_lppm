@@ -10,10 +10,17 @@ import {
 
 const router = Router();
 
-// All routes require authentication
 router.use(authenticate);
 
-// Admin only
+// ── Semua user authenticated: search user untuk dropdown anggota ──────────────
+// Hanya return id, name, email, programStudi — tidak ada data sensitif
+router.get("/search", userController.search);
+
+// ── Own profile (harus sebelum /:id agar tidak tertangkap sebagai param) ──────
+router.patch("/profile/me", userController.updateProfile);
+router.patch("/profile/password", userController.changePassword);
+
+// ── Admin & Ketua PRPM ────────────────────────────────────────────────────────
 router.get(
   "/",
   authorize("admin", "ketua_prpm"),
@@ -34,9 +41,5 @@ router.patch(
   userController.assignRoles,
 );
 router.delete("/:id", authorize("admin"), userController.deleteUser);
-
-// Own profile (any authenticated user)
-router.patch("/profile/me", userController.updateProfile);
-router.patch("/profile/password", userController.changePassword);
 
 export default router;

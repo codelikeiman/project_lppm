@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { authService } from "../services/auth.service";
 import { sendSuccess, sendError } from "../utils/response";
 import { AuthRequest } from "../types";
+import { prisma } from "../config/prisma";
 
 export const authController = {
   async login(req: Request, res: Response) {
@@ -65,6 +66,22 @@ export const authController = {
   },
 
   async me(req: AuthRequest, res: Response) {
-    return sendSuccess(res, "Current user", req.user);
+    const [user, tugasanCount] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: req.user!.userId },
+        include: { roles: { include: { role: true } } },
+      }),
+      prisma.reviewerTugasan.count({ where: { reviewerId: req.user!.userId } }),
+    ]);
+    if (!user) return sendError(res, "User not found", 404);
+    return sendSuccess(res, "Current user", {
+      id: user.id,
+      name: user.name,
+      fullName: user.fullName,
+      email: user.email,
+      status: user.status,
+      roles: user.roles.map((ur) => ur.role.name),
+      hasTugasan: tugasanCount > 0,
+    });
   },
 };
