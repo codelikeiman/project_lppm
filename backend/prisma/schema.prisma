@@ -43,6 +43,16 @@ enum NotifType {
   reviewer_ditugaskan
   review_selesai
   laporan_diunggah
+  deletion_request
+  deletion_approved
+  deletion_cancelled
+}
+
+enum DeletionRequestStatus {
+  pending
+  approved
+  cancelled
+  expired
 }
 
 model Role {
@@ -83,6 +93,8 @@ model User {
   activityLogs        ActivityLog[]
   notifications       Notification[]
   laporanHarian       LaporanHarian[]
+  deletionRequests    PeriodeDeletionRequest[] @relation("DeletionRequester")
+  deletionApprovals   PeriodeDeletionRequest[] @relation("DeletionApprover")
 
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
@@ -134,10 +146,29 @@ model Periode {
   tanggalSelesai DateTime
   isAktif        Boolean       @default(true)
   proposals      Proposal[]
+  deletionRequests PeriodeDeletionRequest[]
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
   @@index([tahun, jenis])
+}
+
+model PeriodeDeletionRequest {
+  id          Int                   @id @default(autoincrement())
+  periodeId   Int
+  requesterId Int
+  approverId  Int?
+  status      DeletionRequestStatus @default(pending)
+  expiresAt   DateTime
+  periode     Periode               @relation(fields: [periodeId], references: [id], onDelete: Cascade)
+  requester   User                  @relation("DeletionRequester", fields: [requesterId], references: [id])
+  approver    User?                 @relation("DeletionApprover", fields: [approverId], references: [id])
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  @@index([periodeId])
+  @@index([requesterId])
+  @@index([status])
 }
 
 model Proposal {

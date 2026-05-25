@@ -3,47 +3,104 @@ import { dokumenService } from "../services/dokumen.service";
 import { sendSuccess } from "../utils/response";
 import { AuthRequest } from "../types";
 
+type UploadedFile = Express.Multer.File | undefined;
+
+type CreateDokumenPayload = {
+  namaFile: string;
+  fileUrl?: string;
+  ukuran?: number;
+  file?: UploadedFile;
+};
+
+function getSingleParam(value: string | string[]): string {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function parseNumberParam(value: string | string[]): number {
+  return Number(getSingleParam(value));
+}
+
+function getUploadedFile(req: AuthRequest): UploadedFile {
+  return (req as AuthRequest & { file?: Express.Multer.File }).file;
+}
+
+function buildCreateDokumenPayload(req: AuthRequest): CreateDokumenPayload {
+  return {
+    namaFile: req.body.namaFile,
+    fileUrl: req.body.fileUrl,
+    ukuran: req.body.ukuran ? Number(req.body.ukuran) : undefined,
+    file: getUploadedFile(req),
+  };
+}
+
+function setDownloadHeaders(
+  res: Response,
+  options: {
+    mimeType?: string | null;
+    fileName?: string | null;
+    fallbackName: string;
+    contentLength: number;
+  },
+): void {
+  const resolvedFileName = options.fileName || options.fallbackName;
+
+  res.setHeader("Content-Type", options.mimeType || "application/octet-stream");
+  res.setHeader(
+    "Content-Disposition",
+    `inline; filename="${encodeURIComponent(resolvedFileName)}"`,
+  );
+  res.setHeader("Content-Length", options.contentLength);
+}
+
 export const dokumenController = {
   async getByProposal(req: AuthRequest, res: Response) {
-    const result = await dokumenService.findByProposal(Number(req.params.proposalId));
+    const proposalId = parseNumberParam(req.params.proposalId);
+
+    const result = await dokumenService.findByProposal(proposalId);
+
     return sendSuccess(res, "Dokumen fetched", result);
   },
 
   async create(req: AuthRequest, res: Response) {
-    const file = (req as any).file as Express.Multer.File | undefined;
+    const proposalId = parseNumberParam(req.params.proposalId);
+    const userId = req.user!.userId;
+    const payload = buildCreateDokumenPayload(req);
 
-    const result = await dokumenService.create(
-      Number(req.params.proposalId),
-      req.user!.userId,
-      {
-        namaFile: req.body.namaFile,
-        fileUrl: req.body.fileUrl,
-        ukuran: req.body.ukuran ? Number(req.body.ukuran) : undefined,
-        file,
-      },
-    );
+    const result = await dokumenService.create(proposalId, userId, payload);
+
     return sendSuccess(res, "Dokumen uploaded", result, 201);
   },
 
   async download(req: AuthRequest, res: Response) {
-    const dok = await dokumenService.findById(Number(req.params.id));
+    const dokumenId = parseNumberParam(req.params.id);
+    const dok = await dokumenService.findById(dokumenId);
 
     if (!dok || !dok.fileBlob) {
-      res.status(404).json({ success: false, message: "File dokumen tidak ditemukan." });
+      res.status(404).json({
+        success: false,
+        message: "File dokumen tidak ditemukan.",
+      });
       return;
     }
 
-    res.setHeader("Content-Type", dok.fileMime || "application/octet-stream");
-    res.setHeader(
-      "Content-Disposition",
-      `inline; filename="${encodeURIComponent(dok.fileNama || dok.namaFile)}"`,
-    );
-    res.setHeader("Content-Length", dok.ukuran ?? (dok.fileBlob as Buffer).length);
-    res.end(dok.fileBlob);
+    const fileBuffer = dok.fileBlob as Buffer;
+
+    setDownloadHeaders(res, {
+      mimeType: dok.fileMime,
+      fileName: dok.fileNama,
+      fallbackName: dok.namaFile,
+      contentLength: dok.ukuran ?? fileBuffer.length,
+    });
+
+    res.end(fileBuffer);
   },
 
   async delete(req: AuthRequest, res: Response) {
-    await dokumenService.delete(Number(req.params.id), req.user!.userId);
+    const dokumenId = parseNumberParam(req.params.id);
+    const userId = req.user!.userId;
+
+    await dokumenService.delete(dokumenId, userId);
+
     return sendSuccess(res, "Dokumen deleted");
   },
 };

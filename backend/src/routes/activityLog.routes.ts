@@ -2,14 +2,27 @@ import { Router } from "express";
 import { activityLogController } from "../controllers/activityLog.controller";
 import { authenticate, authorize } from "../middlewares/auth.middleware";
 
-const router = Router();
+const activityLogRouter = Router();
 
-router.use(authenticate);
+/**
+ * Semua endpoint activity log wajib login
+ */
+activityLogRouter.use(authenticate);
 
-// User lihat riwayat aktivitas sendiri
-router.get("/my", activityLogController.getMy);
+/**
+ * User melihat riwayat aktivitas miliknya sendiri
+ * GET /activity-logs/my
+ */
+activityLogRouter.get("/my", activityLogController.getMy);
 
-// Admin lihat semua riwayat
-router.get("/", authorize("admin", "ketua_prpm"), activityLogController.getAll);
+/**
+ * Admin dan ketua PRPM melihat seluruh riwayat aktivitas
+ * GET /activity-logs
+ */
+activityLogRouter.get(
+  "/",
+  authorize("admin", "ketua_prpm"),
+  activityLogController.getAll,
+);
 
-export default router;
+export default activityLogRouter;

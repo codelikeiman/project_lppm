@@ -7,28 +7,52 @@ import {
   updatePeriodeSchema,
 } from "../validators/periode.validator";
 
-const router = Router();
+const periodeRouter = Router();
 
-router.use(authenticate);
+periodeRouter.use(authenticate);
 
-router.get("/", periodeController.getAll);
-router.get("/:id", periodeController.getById);
-router.post(
+// Read
+periodeRouter.get("/", periodeController.getAll);
+periodeRouter.get("/:id", periodeController.getById);
+
+// Write — admin & ketua_prpm
+periodeRouter.post(
   "/",
   authorize("admin", "ketua_prpm"),
   validate(createPeriodeSchema),
   periodeController.create,
 );
-router.patch(
+
+periodeRouter.patch(
   "/:id",
   authorize("admin", "ketua_prpm"),
   validate(updatePeriodeSchema),
   periodeController.update,
 );
-router.delete(
-  "/:id",
+
+// 2-Step Delete endpoints
+periodeRouter.get(
+  "/:id/deletion-request",
   authorize("admin", "ketua_prpm"),
-  periodeController.delete,
+  periodeController.getPendingDeletionRequest,
 );
 
-export default router;
+periodeRouter.post(
+  "/:id/deletion-request",
+  authorize("admin", "ketua_prpm"),
+  periodeController.requestDelete,
+);
+
+periodeRouter.post(
+  "/deletion-request/:requestId/approve",
+  authorize("admin", "ketua_prpm"),
+  periodeController.approveDelete,
+);
+
+periodeRouter.post(
+  "/deletion-request/:requestId/cancel",
+  authorize("admin", "ketua_prpm"),
+  periodeController.cancelDeleteRequest,
+);
+
+export default periodeRouter;

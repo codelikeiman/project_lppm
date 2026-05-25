@@ -1,12 +1,14 @@
 import "dotenv/config";
 import "express-async-errors";
-import express from "express";
+import express, { Application, Request, Response } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+
 import { connectDB } from "./config/prisma";
 import { logger } from "./utils/logger";
 import { notFound, errorHandler } from "./middlewares/error.middleware";
+
 import authRoutes from "./routes/auth.routes";
 import userRoutes from "./routes/user.routes";
 import periodeRoutes from "./routes/periode.routes";
@@ -17,68 +19,102 @@ import dashboardRoutes from "./routes/dashboard.routes";
 import activityLogRoutes from "./routes/activityLog.routes";
 import proposalDosenRoutes from "./routes/Proposaldosen.routes";
 import laporanHarianRoutes from "./routes/laporanHarian.routes";
+import exportRoutes from "./routes/export.routes"; // ← BARU
 
-const app = express();
-const PORT = process.env.PORT || 3000;
+const app: Application = express();
 
-// ── Security ──────────────────────────────────────
-app.use(helmet());
-app.use(
-  cors({
-    origin: process.env.CORS_ORIGIN || "*",
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allowedHeaders: ["Content-Type", "Authorization"],
-  }),
-);
+const getEnvNumber = (value: string | undefined, fallback: number): number => {
+  const parsedValue = Number(value);
+  return Number.isNaN(parsedValue) || parsedValue <= 0 ? fallback : parsedValue;
+};
 
-// ── Rate Limit ────────────────────────────────────
-app.use(
-  rateLimit({
-    windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
-    max: Number(process.env.RATE_LIMIT_MAX) || 500,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: {
-      success: false,
-      message: "Too many requests, please try again later.",
-    },
-  }),
-);
+const config = {
+  port: getEnvNumber(process.env.PORT, 3000),
+  nodeEnv: process.env.NODE_ENV || "development",
+  corsOrigin: process.env.CORS_ORIGIN || "*",
+  rateLimitWindowMs: getEnvNumber(
+    process.env.RATE_LIMIT_WINDOW_MS,
+    15 * 60 * 1000,
+  ),
+  rateLimitMax: getEnvNumber(process.env.RATE_LIMIT_MAX, 500),
+};
 
-// ── Body Parser ───────────────────────────────────
-app.use(express.json({ limit: "10kb" }));
-app.use(express.urlencoded({ extended: true }));
+function registerSecurityMiddlewares(app: Application): void {
+  app.use(helmet());
 
-// ── Health ────────────────────────────────────────
-app.get("/health", (_, res) => {
-  res.json({
-    success: true,
-    message: "OK",
-    timestamp: new Date().toISOString(),
+  app.use(
+    cors({
+      origin: config.corsOrigin,
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+      allowedHeaders: ["Content-Type", "Authorization"],
+    }),
+  );
+
+  app.use(
+    rateLimit({
+      windowMs: config.rateLimitWindowMs,
+      max: config.rateLimitMax,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: {
+        success: false,
+        message: "Too many requests, please try again later.",
+      },
+    }),
+  );
+}
+
+function registerParsers(app: Application): void {
+  app.use(express.json({ limit: "10kb" }));
+  app.use(express.urlencoded({ extended: true }));
+}
+
+function registerHealthCheck(app: Application): void {
+  app.get("/health", (_req: Request, res: Response) => {
+    res.json({
+      success: true,
+      message: "OK",
+      timestamp: new Date().toISOString(),
+    });
   });
-});
+}
 
-// ── Routes ────────────────────────────────────────
-app.use("/api/v1/auth", authRoutes);
-app.use("/api/v1/users", userRoutes);
-app.use("/api/v1/periode", periodeRoutes);
-app.use("/api/v1/proposals", proposalRoutes);
-app.use("/api/v1/dosen/proposals", proposalDosenRoutes);
-app.use("/api/v1/mahasiswa/laporan-harian", laporanHarianRoutes);
-app.use("/api/v1/reviewer", reviewerRoutes);
-app.use("/api/v1/notifications", notificationRoutes);
-app.use("/api/v1/dashboard", dashboardRoutes);
-app.use("/api/v1/activity-logs", activityLogRoutes);
+function registerApiRoutes(app: Application): void {
+  app.use("/api/v1/auth", authRoutes);
+  app.use("/api/v1/users", userRoutes);
+  app.use("/api/v1/periode", periodeRoutes);
+  app.use("/api/v1/proposals", proposalRoutes);
+  app.use("/api/v1/dosen/proposals", proposalDosenRoutes);
+  app.use("/api/v1/mahasiswa/laporan-harian", laporanHarianRoutes);
+  app.use("/api/v1/reviewer", reviewerRoutes);
+  app.use("/api/v1/notifications", notificationRoutes);
+  app.use("/api/v1/dashboard", dashboardRoutes);
+  app.use("/api/v1/activity-logs", activityLogRoutes);
+  app.use("/api/v1/export", exportRoutes); // ← BARU
+}
 
-// ── Error Handlers ────────────────────────────────
-app.use(notFound);
-app.use(errorHandler);
+function registerErrorHandlers(app: Application): void {
+  app.use(notFound);
+  app.use(errorHandler);
+}
 
-// ── Start ─────────────────────────────────────────
-async function bootstrap() {
+function configureApp(app: Application): Application {
+  registerSecurityMiddlewares(app);
+  registerParsers(app);
+  registerHealthCheck(app);
+  registerApiRoutes(app);
+  registerErrorHandlers(app);
+
+  return app;
+}
+
+configureApp(app);
+
+async function bootstrap(): Promise<void> {
   await connectDB();
-  app.listen(PORT, () => {
-    logger.info(`Server running on port ${PORT} [${process.env.NODE_ENV}]`);
+
+  app.listen(config.port, () => {
+    logger.info(`Server running on port ${config.port} [${config.nodeEnv}]`);
   });
 }
 

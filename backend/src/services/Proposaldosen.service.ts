@@ -1,4 +1,4 @@
-import { JenisKegiatan, ProposalStatus } from "@prisma/client";
+import { JenisKegiatan, Prisma, ProposalStatus } from "@prisma/client";
 import { prisma } from "../config/prisma";
 import { activityLogService } from "./activityLog.service";
 
@@ -25,48 +25,277 @@ const proposalDosenSelect = {
       programStudi: true,
     },
   },
-  periode: { select: { id: true, nama: true, tahun: true, jenis: true } },
+  periode: {
+    select: {
+      id: true,
+      nama: true,
+      tahun: true,
+      jenis: true,
+    },
+  },
   anggota: {
     select: {
       id: true,
       peran: true,
       statusUndangan: true,
-      user: { select: { id: true, name: true, fullName: true, email: true } },
+      user: {
+        select: {
+          id: true,
+          name: true,
+          fullName: true,
+          email: true,
+        },
+      },
     },
   },
   reviewerTugasan: {
     select: {
       id: true,
-      reviewer: { select: { id: true, name: true, fullName: true } },
+      reviewer: {
+        select: {
+          id: true,
+          name: true,
+          fullName: true,
+        },
+      },
       createdAt: true,
     },
   },
+} satisfies Prisma.ProposalSelect;
+
+const proposalDosenDetailSelect = {
+  ...proposalDosenSelect,
+  reviews: {
+    select: {
+      id: true,
+      nilaiRelevansi: true,
+      nilaiMetodologi: true,
+      nilaiAnggaran: true,
+      nilaiLuaran: true,
+      catatan: true,
+      rekomendasi: true,
+      isDone: true,
+      reviewer: {
+        select: {
+          id: true,
+          name: true,
+          fullName: true,
+        },
+      },
+      createdAt: true,
+    },
+  },
+  laporan: true,
+  dokumenLampiran: true,
+} satisfies Prisma.ProposalSelect;
+
+type FindMyProposalsParams = {
+  page: number;
+  limit: number;
+  jenis?: JenisKegiatan;
+  status?: ProposalStatus;
+  search?: string;
 };
 
-export const proposalDosenService = {
-  async findMyProposals(
-    pengusulId: number,
-    params: {
-      page: number;
-      limit: number;
-      jenis?: JenisKegiatan;
-      status?: ProposalStatus;
-      search?: string;
+type ProposalAnggotaPayload = {
+  userId: number;
+  peran: string;
+};
+
+type CreateProposalPayload = {
+  judul: string;
+  abstrak: string;
+  jenis: JenisKegiatan;
+  anggaran?: number;
+  periodeId?: number;
+  dokumenUrl?: string;
+  anggotaIds?: ProposalAnggotaPayload[];
+  pengusulId: number;
+};
+
+type UpdateProposalPayload = Partial<{
+  judul: string;
+  abstrak: string;
+  anggaran: number;
+  periodeId: number;
+  dokumenUrl: string;
+  anggotaIds: ProposalAnggotaPayload[];
+}>;
+
+type InvitationResponseStatus = "diterima" | "ditolak";
+
+const EDITABLE_PROPOSAL_STATUSES: ProposalStatus[] = [
+  ProposalStatus.draft,
+  ProposalStatus.revisi,
+];
+
+const SUBMITTABLE_PROPOSAL_STATUSES: ProposalStatus[] = [
+  ProposalStatus.draft,
+  ProposalStatus.revisi,
+];
+
+function assertCondition(
+  condition: unknown,
+  message: string,
+): asserts condition {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+function buildProposalListWhere(
+  pengusulId: number,
+  params: FindMyProposalsParams,
+): Prisma.ProposalWhereInput {
+  const { jenis, status, search } = params;
+  const normalizedSearch = search?.trim();
+
+  const where: Prisma.ProposalWhereInput = {
+    pengusulId,
+    ...(jenis ? { jenis } : {}),
+    ...(status ? { status } : {}),
+  };
+
+  if (normalizedSearch) {
+    where.OR = [
+      { judul: { contains: normalizedSearch } },
+      { abstrak: { contains: normalizedSearch } },
+    ];
+  }
+
+  return where;
+}
+
+function buildAnggotaCreateData(
+  anggotaIds?: ProposalAnggotaPayload[],
+): Prisma.ProposalAnggotaCreateWithoutProposalInput[] {
+  if (!anggotaIds || anggotaIds.length === 0) {
+    return [];
+  }
+
+  return anggotaIds.map((anggota) => ({
+    peran: anggota.peran,
+    statusUndangan: "pending",
+    user: {
+      connect: {
+        id: anggota.userId,
+      },
     },
-  ) {
-    const { page, limit, jenis, status, search } = params;
+  }));
+}
+
+async function findProposalOrThrow(id: number) {
+  return prisma.proposal.findUniqueOrThrow({
+    where: { id },
+  });
+}
+
+function ensureProposalOwner(pengusulId: number, proposalPengusulId: number) {
+  assertCondition(
+    proposalPengusulId === pengusulId,
+    "Anda tidak memiliki akses ke proposal ini",
+  );
+}
+
+function ensureProposalEditable(status: ProposalStatus) {
+  assertCondition(
+    EDITABLE_PROPOSAL_STATUSES.includes(status),
+    "Proposal hanya bisa diedit saat status draft atau revisi",
+  );
+}
+
+function ensureProposalSubmittable(status: ProposalStatus) {
+  assertCondition(
+    SUBMITTABLE_PROPOSAL_STATUSES.includes(status),
+    "Hanya proposal berstatus draft atau revisi yang bisa diajukan",
+  );
+}
+
+function ensureProposalDeletable(status: ProposalStatus) {
+  assertCondition(
+    status === ProposalStatus.draft,
+    "Hanya proposal berstatus draft yang bisa dihapus",
+  );
+}
+
+function buildPendingInvitationErrorMessage(
+  anggotaBelumSetuju: { statusUndangan: string }[],
+) {
+  const pendingCount = anggotaBelumSetuju.filter(
+    (anggota) => anggota.statusUndangan === "pending",
+  ).length;
+
+  const rejectedCount = anggotaBelumSetuju.filter(
+    (anggota) => anggota.statusUndangan === "ditolak",
+  ).length;
+
+  const messages: string[] = [];
+
+  if (pendingCount > 0) {
+    messages.push(`${pendingCount} anggota belum merespons undangan`);
+  }
+
+  if (rejectedCount > 0) {
+    messages.push(`${rejectedCount} anggota menolak undangan`);
+  }
+
+  return `Proposal tidak dapat diajukan: ${messages.join(", ")}. Semua anggota harus menyetujui undangan terlebih dahulu.`;
+}
+
+async function ensureAllAnggotaApprovedBeforeSubmit(proposalId: number) {
+  const anggotaBelumSetuju = await prisma.proposalAnggota.findMany({
+    where: {
+      proposalId,
+      statusUndangan: { in: ["pending", "ditolak"] },
+    },
+    select: {
+      statusUndangan: true,
+    },
+  });
+
+  if (anggotaBelumSetuju.length === 0) {
+    return;
+  }
+
+  throw new Error(buildPendingInvitationErrorMessage(anggotaBelumSetuju));
+}
+
+async function logProposalActivity(params: {
+  userId: number;
+  action: string;
+  entityId: number;
+  proposalId?: number;
+  detail: string;
+}) {
+  await activityLogService.log({
+    userId: params.userId,
+    action: params.action,
+    entityType: "proposal",
+    entityId: params.entityId,
+    proposalId: params.proposalId,
+    detail: params.detail,
+  });
+}
+
+async function getProposalDetailOrThrow(id: number) {
+  const proposal = await prisma.proposal.findUnique({
+    where: { id },
+    select: proposalDosenDetailSelect,
+  });
+
+  if (!proposal) {
+    throw new Error("Proposal tidak ditemukan");
+  }
+
+  return proposal;
+}
+
+export const proposalDosenService = {
+  async findMyProposals(pengusulId: number, params: FindMyProposalsParams) {
+    const { page, limit } = params;
     const skip = (page - 1) * limit;
-    const where: any = {
-      pengusulId,
-      ...(jenis && { jenis }),
-      ...(status && { status }),
-      ...(search && {
-        OR: [
-          { judul: { contains: search, mode: "insensitive" as const } },
-          { abstrak: { contains: search, mode: "insensitive" as const } },
-        ],
-      }),
-    };
+    const where = buildProposalListWhere(pengusulId, params);
+
     const [proposals, total] = await Promise.all([
       prisma.proposal.findMany({
         where,
@@ -77,52 +306,50 @@ export const proposalDosenService = {
       }),
       prisma.proposal.count({ where }),
     ]);
-    return { proposals, total, page, limit };
+
+    return {
+      proposals,
+      total,
+      page,
+      limit,
+    };
   },
 
   async findMyProposalById(id: number, pengusulId: number) {
-    const proposal = await prisma.proposal.findUnique({
-      where: { id },
-      select: {
-        ...proposalDosenSelect,
-        reviews: {
-          select: {
-            id: true,
-            nilaiRelevansi: true,
-            nilaiMetodologi: true,
-            nilaiAnggaran: true,
-            nilaiLuaran: true,
-            catatan: true,
-            rekomendasi: true,
-            isDone: true,
-            reviewer: { select: { id: true, name: true, fullName: true } },
-            createdAt: true,
-          },
-        },
-        laporan: true,
-        dokumenLampiran: true,
-      },
-    });
-    if (!proposal) throw new Error("Proposal tidak ditemukan");
-    if (proposal.pengusul.id !== pengusulId)
-      throw new Error("Anda tidak memiliki akses ke proposal ini");
+    const proposal = await getProposalDetailOrThrow(id);
+
+    ensureProposalOwner(pengusulId, proposal.pengusul.id);
+
     return proposal;
   },
 
   async searchUsers(query: string, currentUserId: number) {
-    if (!query || query.trim().length < 2) return [];
+    const normalizedQuery = query?.trim();
+
+    if (!normalizedQuery || normalizedQuery.length < 2) {
+      return [];
+    }
+
     return prisma.user.findMany({
       where: {
         id: { not: currentUserId },
-        status: "approved", // Bug 1 fix: was "active", valid values are pending|approved|rejected
+        status: "approved",
         OR: [
-          { name: { contains: query, mode: "insensitive" } },
-          { fullName: { contains: query, mode: "insensitive" } },
-          { email: { contains: query, mode: "insensitive" } },
-          { nidn: { contains: query, mode: "insensitive" } },
-          { nim: { contains: query, mode: "insensitive" } },
+          { name: { contains: normalizedQuery } },
+          { fullName: { contains: normalizedQuery } },
+          { email: { contains: normalizedQuery } },
+          { nidn: { contains: normalizedQuery } },
+          { nim: { contains: normalizedQuery } },
         ],
-        roles: { some: { role: { name: { in: ["dosen", "mahasiswa"] } } } }, // Bug 2 fix: was { some: { name: ... } }, must go through relation role.name
+        roles: {
+          some: {
+            role: {
+              name: {
+                in: ["dosen", "mahasiswa"],
+              },
+            },
+          },
+        },
       },
       select: {
         id: true,
@@ -133,160 +360,127 @@ export const proposalDosenService = {
         nim: true,
         programStudi: true,
         prodi: true,
-        roles: { select: { role: { select: { name: true } } } },
-      }, // Bug 3 fix: roles.select must go through role relation
+        roles: {
+          select: {
+            role: {
+              select: {
+                name: true,
+              },
+            },
+          },
+        },
+      },
       take: 10,
     });
   },
 
-  async create(data: {
-    judul: string;
-    abstrak: string;
-    jenis: JenisKegiatan;
-    anggaran?: number;
-    periodeId?: number;
-    dokumenUrl?: string;
-    anggotaIds?: { userId: number; peran: string }[];
-    pengusulId: number;
-  }) {
-    const { anggotaIds, ...rest } = data;
+  async create(data: CreateProposalPayload) {
+    const { anggotaIds, ...proposalData } = data;
+    const anggotaCreateData = buildAnggotaCreateData(anggotaIds);
+
     const proposal = await prisma.proposal.create({
       data: {
-        ...rest,
+        ...proposalData,
         status: ProposalStatus.draft,
-        ...(anggotaIds && anggotaIds.length > 0
+        ...(anggotaCreateData.length > 0
           ? {
               anggota: {
-                create: anggotaIds.map((a) => ({
-                  ...a,
-                  statusUndangan: "pending",
-                })),
+                create: anggotaCreateData,
               },
             }
           : {}),
       },
       select: proposalDosenSelect,
     });
-    await activityLogService.log({
+
+    await logProposalActivity({
       userId: data.pengusulId,
       action: "proposal.create",
-      entityType: "proposal",
       entityId: proposal.id,
       proposalId: proposal.id,
       detail: `Proposal "${proposal.judul}" dibuat sebagai draft`,
     });
+
     return proposal;
   },
 
-  async update(
-    id: number,
-    pengusulId: number,
-    data: Partial<{
-      judul: string;
-      abstrak: string;
-      anggaran: number;
-      periodeId: number;
-      dokumenUrl: string;
-      anggotaIds: { userId: number; peran: string }[];
-    }>,
-  ) {
-    const proposal = await prisma.proposal.findUniqueOrThrow({ where: { id } });
-    if (proposal.pengusulId !== pengusulId)
-      throw new Error("Anda tidak memiliki akses ke proposal ini");
-    if (!["draft", "revisi"].includes(proposal.status))
-      throw new Error(
-        "Proposal hanya bisa diedit saat status draft atau revisi",
-      );
-    const { anggotaIds, ...rest } = data;
-    const updated = await prisma.proposal.update({
+  async update(id: number, pengusulId: number, data: UpdateProposalPayload) {
+    const proposal = await findProposalOrThrow(id);
+
+    ensureProposalOwner(pengusulId, proposal.pengusulId);
+    ensureProposalEditable(proposal.status);
+
+    const { anggotaIds, ...proposalData } = data;
+    const anggotaCreateData = buildAnggotaCreateData(anggotaIds);
+
+    const updatedProposal = await prisma.proposal.update({
       where: { id },
       data: {
-        ...rest,
+        ...proposalData,
         ...(anggotaIds
           ? {
               anggota: {
                 deleteMany: {},
-                create: anggotaIds.map((a) => ({
-                  ...a,
-                  statusUndangan: "pending",
-                })),
+                create: anggotaCreateData,
               },
             }
           : {}),
       },
       select: proposalDosenSelect,
     });
-    await activityLogService.log({
+
+    await logProposalActivity({
       userId: pengusulId,
       action: "proposal.update",
-      entityType: "proposal",
       entityId: id,
       proposalId: id,
-      detail: `Proposal "${updated.judul}" diperbarui`,
+      detail: `Proposal "${updatedProposal.judul}" diperbarui`,
     });
-    return updated;
+
+    return updatedProposal;
   },
 
   async submit(id: number, pengusulId: number) {
-    const proposal = await prisma.proposal.findUniqueOrThrow({ where: { id } });
-    if (proposal.pengusulId !== pengusulId)
-      throw new Error("Anda tidak memiliki akses ke proposal ini");
-    if (
-      proposal.status !== ProposalStatus.draft &&
-      proposal.status !== ProposalStatus.revisi
-    )
-      throw new Error(
-        "Hanya proposal berstatus draft atau revisi yang bisa diajukan",
-      );
+    const proposal = await findProposalOrThrow(id);
 
-    // Cek apakah semua anggota sudah menyetujui undangan
-    const anggotaBelumSetuju = await prisma.proposalAnggota.findMany({
-      where: {
-        proposalId: id,
-        statusUndangan: { in: ["pending", "ditolak"] },
-      },
-    });
-    if (anggotaBelumSetuju.length > 0) {
-      const pending = anggotaBelumSetuju.filter(
-        (a) => a.statusUndangan === "pending",
-      ).length;
-      const ditolak = anggotaBelumSetuju.filter(
-        (a) => a.statusUndangan === "ditolak",
-      ).length;
-      const msgs = [];
-      if (pending > 0) msgs.push(`${pending} anggota belum merespons undangan`);
-      if (ditolak > 0) msgs.push(`${ditolak} anggota menolak undangan`);
-      throw new Error(
-        `Proposal tidak dapat diajukan: ${msgs.join(", ")}. Semua anggota harus menyetujui undangan terlebih dahulu.`,
-      );
-    }
-    const updated = await prisma.proposal.update({
+    ensureProposalOwner(pengusulId, proposal.pengusulId);
+    ensureProposalSubmittable(proposal.status);
+
+    await ensureAllAnggotaApprovedBeforeSubmit(id);
+
+    const updatedProposal = await prisma.proposal.update({
       where: { id },
-      data: { status: ProposalStatus.diajukan, submittedAt: new Date() },
+      data: {
+        status: ProposalStatus.diajukan,
+        submittedAt: new Date(),
+      },
       select: proposalDosenSelect,
     });
-    await activityLogService.log({
+
+    await logProposalActivity({
       userId: pengusulId,
       action: "proposal.submit",
-      entityType: "proposal",
       entityId: id,
       proposalId: id,
-      detail: `Proposal "${updated.judul}" diajukan`,
+      detail: `Proposal "${updatedProposal.judul}" diajukan`,
     });
-    return updated;
+
+    return updatedProposal;
   },
 
   async delete(id: number, pengusulId: number) {
-    const proposal = await prisma.proposal.findUniqueOrThrow({ where: { id } });
-    if (proposal.pengusulId !== pengusulId)
-      throw new Error("Anda tidak memiliki akses ke proposal ini");
-    if (proposal.status !== ProposalStatus.draft)
-      throw new Error("Hanya proposal berstatus draft yang bisa dihapus");
-    await prisma.proposal.delete({ where: { id } });
-    await activityLogService.log({
+    const proposal = await findProposalOrThrow(id);
+
+    ensureProposalOwner(pengusulId, proposal.pengusulId);
+    ensureProposalDeletable(proposal.status);
+
+    await prisma.proposal.delete({
+      where: { id },
+    });
+
+    await logProposalActivity({
       userId: pengusulId,
       action: "proposal.delete",
-      entityType: "proposal",
       entityId: id,
       detail: `Proposal "${proposal.judul}" dihapus`,
     });
@@ -296,13 +490,31 @@ export const proposalDosenService = {
     const [total, draft, diajukan, disetujui, revisi, ditolak] =
       await Promise.all([
         prisma.proposal.count({ where: { pengusulId } }),
-        prisma.proposal.count({ where: { pengusulId, status: "draft" } }),
-        prisma.proposal.count({ where: { pengusulId, status: "diajukan" } }),
-        prisma.proposal.count({ where: { pengusulId, status: "disetujui" } }),
-        prisma.proposal.count({ where: { pengusulId, status: "revisi" } }),
-        prisma.proposal.count({ where: { pengusulId, status: "ditolak" } }),
+        prisma.proposal.count({
+          where: { pengusulId, status: ProposalStatus.draft },
+        }),
+        prisma.proposal.count({
+          where: { pengusulId, status: ProposalStatus.diajukan },
+        }),
+        prisma.proposal.count({
+          where: { pengusulId, status: ProposalStatus.disetujui },
+        }),
+        prisma.proposal.count({
+          where: { pengusulId, status: ProposalStatus.revisi },
+        }),
+        prisma.proposal.count({
+          where: { pengusulId, status: ProposalStatus.ditolak },
+        }),
       ]);
-    return { total, draft, diajukan, disetujui, revisi, ditolak };
+
+    return {
+      total,
+      draft,
+      diajukan,
+      disetujui,
+      revisi,
+      ditolak,
+    };
   },
 
   async getMyInvitations(userId: number) {
@@ -322,9 +534,20 @@ export const proposalDosenService = {
             status: true,
             anggaran: true,
             pengusul: {
-              select: { id: true, name: true, fullName: true, email: true },
+              select: {
+                id: true,
+                name: true,
+                fullName: true,
+                email: true,
+              },
             },
-            periode: { select: { id: true, nama: true, tahun: true } },
+            periode: {
+              select: {
+                id: true,
+                nama: true,
+                tahun: true,
+              },
+            },
           },
         },
       },
@@ -334,35 +557,53 @@ export const proposalDosenService = {
   async respondInvitation(
     anggotaId: number,
     userId: number,
-    status: "diterima" | "ditolak",
+    status: InvitationResponseStatus,
   ) {
     const anggota = await prisma.proposalAnggota.findUnique({
       where: { id: anggotaId },
-      include: { proposal: true },
+      include: {
+        proposal: true,
+      },
     });
-    if (!anggota) throw new Error("Undangan tidak ditemukan");
-    if (anggota.userId !== userId)
-      throw new Error("Anda tidak memiliki akses ke undangan ini");
-    if (anggota.statusUndangan !== "pending")
-      throw new Error("Undangan sudah direspon sebelumnya");
-    const updated = await prisma.proposalAnggota.update({
+
+    if (!anggota) {
+      throw new Error("Undangan tidak ditemukan");
+    }
+
+    assertCondition(
+      anggota.userId === userId,
+      "Anda tidak memiliki akses ke undangan ini",
+    );
+
+    assertCondition(
+      anggota.statusUndangan === "pending",
+      "Undangan sudah direspon sebelumnya",
+    );
+
+    const updatedInvitation = await prisma.proposalAnggota.update({
       where: { id: anggotaId },
       data: { statusUndangan: status },
       select: {
         id: true,
         peran: true,
         statusUndangan: true,
-        proposal: { select: { id: true, judul: true } },
+        proposal: {
+          select: {
+            id: true,
+            judul: true,
+          },
+        },
       },
     });
-    await activityLogService.log({
+
+    await logProposalActivity({
       userId,
       action: `proposal.anggota.${status}`,
-      entityType: "proposal",
       entityId: anggota.proposalId,
       proposalId: anggota.proposalId,
       detail: `Undangan anggota proposal "${anggota.proposal.judul}" ${status}`,
     });
-    return updated;
+
+    return updatedInvitation;
   },
 };

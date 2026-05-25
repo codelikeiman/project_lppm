@@ -4,32 +4,56 @@ import { verifyAccessToken } from "../utils/jwt";
 import { sendError } from "../utils/response";
 import { AuthRequest } from "../types";
 
+const BEARER_PREFIX = "Bearer ";
+
+function extractBearerToken(authorizationHeader?: string): string | null {
+  if (!authorizationHeader?.startsWith(BEARER_PREFIX)) {
+    return null;
+  }
+
+  const token = authorizationHeader.slice(BEARER_PREFIX.length).trim();
+  return token.length > 0 ? token : null;
+}
+
+function hasRequiredRole(
+  userRoles: RoleName[],
+  allowedRoles: RoleName[],
+): boolean {
+  return userRoles.some((role) => allowedRoles.includes(role));
+}
+
 export const authenticate = (
   req: AuthRequest,
   res: Response,
   next: NextFunction,
 ) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith("Bearer ")) {
+  const token = extractBearerToken(req.headers.authorization);
+
+  if (!token) {
     return sendError(res, "Unauthorized", 401);
   }
 
-  const token = authHeader.split(" ")[1];
   try {
-    req.user = verifyAccessToken(token);
+    const decodedUser = verifyAccessToken(token);
+    req.user = decodedUser;
+
     return next();
   } catch {
     return sendError(res, "Token invalid or expired", 401);
   }
 };
 
-export const authorize = (...roles: RoleName[]) => {
+export const authorize = (...allowedRoles: RoleName[]) => {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
-    if (!req.user) return sendError(res, "Unauthorized", 401);
+    if (!req.user) {
+      return sendError(res, "Unauthorized", 401);
+    }
 
-    const hasRole = req.user.roles.some((r) => roles.includes(r));
-    if (!hasRole)
+    const isAuthorized = hasRequiredRole(req.user.roles, allowedRoles);
+
+    if (!isAuthorized) {
       return sendError(res, "Forbidden: insufficient permissions", 403);
+    }
 
     return next();
   };

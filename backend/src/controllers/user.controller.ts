@@ -1,25 +1,91 @@
 import { Response } from "express";
+import { z } from "zod";
+import { RoleName, UserStatus } from "@prisma/client";
 import { userService } from "../services/user.service";
 import { prisma } from "../config/prisma";
 import { sendSuccess } from "../utils/response";
 import { AuthRequest } from "../types";
 
+const userIdParamSchema = z.object({
+  id: z.coerce.number().int().positive(),
+});
+
+const getAllQuerySchema = z.object({
+  page: z.coerce.number().int().positive().default(1),
+  limit: z.coerce.number().int().positive().default(15),
+  search: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
+  role: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.nativeEnum(RoleName).optional(),
+  ),
+  status: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.nativeEnum(UserStatus).optional(),
+  ),
+});
+
+const updateStatusBodySchema = z.object({
+  status: z.nativeEnum(UserStatus),
+});
+
+const assignRolesBodySchema = z.object({
+  roles: z.array(z.nativeEnum(RoleName)).min(1),
+});
+
+const changePasswordBodySchema = z.object({
+  oldPassword: z.string(),
+  newPassword: z.string(),
+});
+
+const searchQuerySchema = z.object({
+  q: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
+  role: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.nativeEnum(RoleName).optional(),
+  ),
+  limit: z.coerce.number().int().positive().default(50),
+});
+
+function parseUserIdParam(params: unknown) {
+  return userIdParamSchema.parse(params);
+}
+
+function parseGetAllQuery(query: unknown) {
+  return getAllQuerySchema.parse(query);
+}
+
+function parseUpdateStatusBody(body: unknown) {
+  return updateStatusBodySchema.parse(body);
+}
+
+function parseAssignRolesBody(body: unknown) {
+  return assignRolesBodySchema.parse(body);
+}
+
+function parseChangePasswordBody(body: unknown) {
+  return changePasswordBodySchema.parse(body);
+}
+
+function parseSearchQuery(query: unknown) {
+  return searchQuerySchema.parse(query);
+}
+
 export const userController = {
   async getAll(req: AuthRequest, res: Response) {
-    // validate(paginationSchema, "query") sudah coerce page & limit jadi number
-    // tapi TypeScript tidak tahu itu, jadi kita coerce manual agar type-safe
-    const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 15;
-    const search = req.query.search as string | undefined;
-    const role = req.query.role as string | undefined;
-    const status = req.query.status as string | undefined;
+    const { page, limit, search, role, status } = parseGetAllQuery(req.query);
 
     const result = await userService.findAll({
       page,
       limit,
       search,
-      role: role as any,
-      status: status as any,
+      role,
+      status,
     });
 
     return sendSuccess(res, "Users fetched", result.users, 200, {
@@ -29,78 +95,70 @@ export const userController = {
     });
   },
 
-  // ── Search untuk dropdown anggota (semua user authenticated) ──────────────
-  // Hanya return field yang aman: id, name, email, programStudi, prodi, nim, nidn
-
   async getById(req: AuthRequest, res: Response) {
-    const user = await userService.findById(Number(req.params.id));
+    const { id } = parseUserIdParam(req.params);
+
+    const user = await userService.findById(id);
     return sendSuccess(res, "User fetched", user);
   },
 
   async updateStatus(req: AuthRequest, res: Response) {
-    const user = await userService.updateStatus(
-      Number(req.params.id),
-      req.body.status,
-    );
+    const { id } = parseUserIdParam(req.params);
+    const { status } = parseUpdateStatusBody(req.body);
+
+    const user = await userService.updateStatus(id, status);
     return sendSuccess(res, "Status updated", user);
   },
 
   async assignRoles(req: AuthRequest, res: Response) {
-    const user = await userService.assignRoles(
-      Number(req.params.id),
-      req.body.roles,
-    );
+    const { id } = parseUserIdParam(req.params);
+    const { roles } = parseAssignRolesBody(req.body);
+
+    const user = await userService.assignRoles(id, roles);
     return sendSuccess(res, "Roles assigned", user);
   },
 
   async updateProfile(req: AuthRequest, res: Response) {
     const id = req.user!.userId;
     const user = await userService.updateProfile(id, req.body);
+
     return sendSuccess(res, "Profile updated", user);
   },
 
   async changePassword(req: AuthRequest, res: Response) {
-    const { oldPassword, newPassword } = req.body;
+    const { oldPassword, newPassword } = parseChangePasswordBody(req.body);
+
     await userService.changePassword(
       req.user!.userId,
       oldPassword,
       newPassword,
     );
+
     return sendSuccess(res, "Password changed successfully");
   },
 
   async deleteUser(req: AuthRequest, res: Response) {
-    await userService.deleteUser(Number(req.params.id));
+    const { id } = parseUserIdParam(req.params);
+
+    await userService.deleteUser(id);
     return sendSuccess(res, "User deleted");
   },
 
   async search(req: AuthRequest, res: Response) {
-    const {
-      q,
-      role,
-      limit = "50",
-    } = req.query as {
-      q?: string;
-      role?: string;
-      limit?: string;
-    };
+    const { q, role, limit } = parseSearchQuery(req.query);
 
     const users = await prisma.user.findMany({
       where: {
         status: "approved",
-        // Hanya dosen dan mahasiswa yang bisa jadi anggota tim
         roles: {
           some: {
             role: {
-              name: role
-                ? (role as any)
-                : { in: ["dosen", "mahasiswa"] as any },
+              name: role ? role : { in: [RoleName.dosen, RoleName.mahasiswa] },
             },
           },
         },
         ...(q && {
           OR: [
-            // mode:"insensitive" tidak didukung MySQL — hapus, MySQL LIKE sudah case-insensitive by default
             { name: { contains: q } },
             { email: { contains: q } },
             { fullName: { contains: q } },
@@ -109,7 +167,7 @@ export const userController = {
           ],
         }),
       },
-      take: Math.min(Number(limit), 200),
+      take: Math.min(limit, 200),
       orderBy: { name: "asc" },
       select: {
         id: true,
@@ -120,10 +178,13 @@ export const userController = {
         prodi: true,
         nim: true,
         nidn: true,
-        // Sertakan roles agar frontend bisa tampilkan badge Dosen/Mahasiswa
         roles: {
           select: {
-            role: { select: { name: true } },
+            role: {
+              select: {
+                name: true,
+              },
+            },
           },
         },
       },

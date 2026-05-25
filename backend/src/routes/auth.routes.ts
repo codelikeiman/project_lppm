@@ -1,21 +1,24 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
+
 import { authController } from "../controllers/auth.controller";
 import { authenticate } from "../middlewares/auth.middleware";
 import { validate } from "../middlewares/validate.middleware";
 import {
+  forgotPasswordSchema,
   loginSchema,
+  logoutSchema,
+  refreshTokenSchema,
   registerDosenSchema,
   registerMahasiswaSchema,
-  refreshTokenSchema,
-  logoutSchema,
-  forgotPasswordSchema,
   resetPasswordSchema,
 } from "../validators/user.validator";
 
-// #4 — rate limit ketat khusus auth
+/**
+ * Rate limit ketat untuk endpoint auth yang rawan brute-force / abuse
+ */
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 menit
+  windowMs: 15 * 60 * 1000,
   max: 10,
   message: {
     success: false,
@@ -25,46 +28,74 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+/**
+ * Rate limit khusus registrasi untuk mencegah spam pembuatan akun
+ */
 const registerLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 jam
+  windowMs: 60 * 60 * 1000,
   max: 5,
-  message: { success: false, message: "Too many registrations from this IP." },
+  message: {
+    success: false,
+    message: "Too many registrations from this IP.",
+  },
 });
 
-const router = Router();
+const authRouter = Router();
 
-router.post("/login", authLimiter, validate(loginSchema), authController.login);
-router.post(
+/**
+ * Authentication & session
+ */
+authRouter.post(
+  "/login",
+  authLimiter,
+  validate(loginSchema),
+  authController.login,
+);
+authRouter.post(
   "/refresh",
   validate(refreshTokenSchema),
   authController.refreshToken,
 );
-router.post("/logout", validate(logoutSchema), authController.logout);
-router.post("/logout-all", authenticate, authController.logoutAll);
-router.post(
+authRouter.post("/logout", validate(logoutSchema), authController.logout);
+authRouter.post("/logout-all", authenticate, authController.logoutAll);
+
+/**
+ * Registration
+ */
+authRouter.post(
   "/register/dosen",
   registerLimiter,
   validate(registerDosenSchema),
   authController.registerDosen,
 );
-router.post(
+
+authRouter.post(
   "/register/mahasiswa",
   registerLimiter,
   validate(registerMahasiswaSchema),
   authController.registerMahasiswa,
 );
-router.post(
+
+/**
+ * Password recovery
+ */
+authRouter.post(
   "/forgot-password",
   authLimiter,
   validate(forgotPasswordSchema),
   authController.forgotPassword,
 );
-router.post(
+
+authRouter.post(
   "/reset-password",
   authLimiter,
   validate(resetPasswordSchema),
   authController.resetPassword,
 );
-router.get("/me", authenticate, authController.me);
 
-export default router;
+/**
+ * Current authenticated user
+ */
+authRouter.get("/me", authenticate, authController.me);
+
+export default authRouter;

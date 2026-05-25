@@ -1,60 +1,112 @@
 import { prisma } from "../config/prisma";
 
+type ActivityLogCreateInput = {
+  userId: number;
+  action: string;
+  entityType?: string;
+  entityId?: number;
+  detail?: string;
+  proposalId?: number;
+};
+
+type PaginationParams = {
+  page: number;
+  limit: number;
+};
+
+type FindAllActivityLogParams = PaginationParams & {
+  userId?: number;
+  action?: string;
+};
+
+const buildPagination = ({ page, limit }: PaginationParams) => ({
+  skip: (page - 1) * limit,
+  take: limit,
+});
+
+const proposalSummarySelect = {
+  id: true,
+  judul: true,
+  jenis: true,
+} as const;
+
+const userSummarySelect = {
+  id: true,
+  name: true,
+  email: true,
+} as const;
+
+const buildFindAllWhereClause = ({
+  userId,
+  action,
+}: Pick<FindAllActivityLogParams, "userId" | "action">) => ({
+  ...(userId !== undefined ? { userId } : {}),
+  ...(action ? { action: { contains: action } } : {}),
+});
+
 export const activityLogService = {
-  async log(data: {
-    userId: number;
-    action: string;
-    entityType?: string;
-    entityId?: number;
-    detail?: string;
-    proposalId?: number;
-  }) {
-    return prisma.activityLog.create({ data });
+  async log(data: ActivityLogCreateInput) {
+    return prisma.activityLog.create({
+      data,
+    });
   },
 
-  async findByUser(userId: number, params: { page: number; limit: number }) {
+  async findByUser(userId: number, params: PaginationParams) {
     const { page, limit } = params;
-    const skip = (page - 1) * limit;
-
-    const [logs, total] = await Promise.all([
-      prisma.activityLog.findMany({
-        where: { userId },
-        skip,
-        take: limit,
-        orderBy: { createdAt: "desc" },
-        include: {
-          proposal: { select: { id: true, judul: true, jenis: true } },
-        },
-      }),
-      prisma.activityLog.count({ where: { userId } }),
-    ]);
-
-    return { logs, total, page, limit };
-  },
-
-  async findAll(params: { page: number; limit: number; userId?: number; action?: string }) {
-    const { page, limit, userId, action } = params;
-    const skip = (page - 1) * limit;
-
-    const where = {
-      ...(userId && { userId }),
-      ...(action && { action: { contains: action } }),
-    };
+    const { skip, take } = buildPagination(params);
+    const where = { userId };
 
     const [logs, total] = await Promise.all([
       prisma.activityLog.findMany({
         where,
         skip,
-        take: limit,
+        take,
         orderBy: { createdAt: "desc" },
         include: {
-          user: { select: { id: true, name: true, email: true } },
-          proposal: { select: { id: true, judul: true, jenis: true } },
+          proposal: {
+            select: proposalSummarySelect,
+          },
         },
       }),
       prisma.activityLog.count({ where }),
     ]);
 
-    return { logs, total, page, limit };
+    return {
+      logs,
+      total,
+      page,
+      limit,
+    };
+  },
+
+  async findAll(params: FindAllActivityLogParams) {
+    const { page, limit, userId, action } = params;
+    const { skip, take } = buildPagination(params);
+    const where = buildFindAllWhereClause({ userId, action });
+
+    const [logs, total] = await Promise.all([
+      prisma.activityLog.findMany({
+        where,
+        skip,
+        take,
+        orderBy: { createdAt: "desc" },
+        include: {
+          user: {
+            select: userSummarySelect,
+          },
+          proposal: {
+            select: proposalSummarySelect,
+          },
+        },
+      }),
+      prisma.activityLog.count({ where }),
+    ]);
+
+    return {
+      logs,
+      total,
+      page,
+      limit,
+    };
   },
 };

@@ -1,153 +1,191 @@
 import { Router } from "express";
 import multer from "multer";
+
+import { dokumenController } from "../controllers/dokumen.controller";
+import { laporanController } from "../controllers/laporan.controller";
 import { proposalController } from "../controllers/proposal.controller";
 import { reviewerController } from "../controllers/reviewer.controller";
-import { laporanController } from "../controllers/laporan.controller";
-import { dokumenController } from "../controllers/dokumen.controller";
 import { authenticate, authorize } from "../middlewares/auth.middleware";
 import { validate } from "../middlewares/validate.middleware";
 import {
+  createDokumenSchema,
+  createLaporanSchema,
   createProposalSchema,
+  submitReviewSchema,
+  tugaskanReviewerSchema,
+  updateLaporanSchema,
   updateProposalSchema,
   updateStatusProposalSchema,
-  tugaskanReviewerSchema,
-  submitReviewSchema,
-  createLaporanSchema,
-  updateLaporanSchema,
-  createDokumenSchema,
 } from "../validators/proposal.validator";
 
-const router = Router();
+const proposalRouter = Router();
 
-// multer: simpan di memory (buffer), bukan disk — nanti dikirim ke MySQL
-const upload = multer({
+const ALLOWED_DOCUMENT_MIME_TYPES = [
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+];
+
+const uploadDocument = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+  limits: {
+    fileSize: 10 * 1024 * 1024,
+  },
   fileFilter: (_req, file, cb) => {
-    const allowed = [
-      "application/pdf",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ];
-    if (allowed.includes(file.mimetype)) {
+    const isAllowedFileType = ALLOWED_DOCUMENT_MIME_TYPES.includes(
+      file.mimetype,
+    );
+
+    if (isAllowedFileType) {
       cb(null, true);
-    } else {
-      cb(new Error("Hanya file PDF atau DOCX yang diizinkan."));
+      return;
     }
+
+    cb(new Error("Hanya file PDF atau DOCX yang diizinkan."));
   },
 });
 
-// Semua route butuh autentikasi
-router.use(authenticate);
+/**
+ * Semua route proposal wajib terautentikasi
+ */
+proposalRouter.use(authenticate);
 
-// ── Proposal CRUD ─────────────────────────────────
-router.get(
+/**
+ * Proposal CRUD
+ */
+proposalRouter.get(
   "/",
   authorize("admin", "ketua_prpm", "reviewer"),
   proposalController.getAll,
 );
-router.get("/my", proposalController.getMy);
-router.get("/:id", proposalController.getById);
-router.post(
+
+proposalRouter.get("/my", proposalController.getMy);
+proposalRouter.get("/:id", proposalController.getById);
+
+proposalRouter.post(
   "/",
   authorize("dosen", "mahasiswa"),
   validate(createProposalSchema),
   proposalController.create,
 );
-router.patch(
+
+proposalRouter.patch(
   "/:id",
   authorize("dosen", "mahasiswa"),
   validate(updateProposalSchema),
   proposalController.update,
 );
-router.post(
+
+proposalRouter.post(
   "/:id/submit",
   authorize("dosen", "mahasiswa"),
   proposalController.submit,
 );
-router.patch(
+
+proposalRouter.patch(
   "/:id/status",
   authorize("ketua_prpm", "admin"),
   validate(updateStatusProposalSchema),
   proposalController.updateStatus,
 );
-router.delete(
+
+proposalRouter.delete(
   "/:id",
   authorize("dosen", "mahasiswa", "admin"),
   proposalController.delete,
 );
 
-// ── Dokumen Utama (PDF/DOCX upload ke MySQL) ──────────────────────────────
-router.post(
+/**
+ * Dokumen utama proposal
+ */
+proposalRouter.post(
   "/:id/dokumen-utama",
   authorize("dosen", "mahasiswa"),
-  upload.single("file"),
+  uploadDocument.single("file"),
   proposalController.uploadDokumen,
 );
-router.get("/:id/dokumen-utama", proposalController.downloadDokumen);
 
-// ── Reviewer Tugasan ──────────────────────────────
-router.post(
+proposalRouter.get("/:id/dokumen-utama", proposalController.downloadDokumen);
+
+/**
+ * Reviewer assignment & reviews
+ */
+proposalRouter.post(
   "/:proposalId/reviewers",
   authorize("ketua_prpm", "admin"),
   validate(tugaskanReviewerSchema),
   reviewerController.tugaskan,
 );
-router.delete(
+
+proposalRouter.delete(
   "/:proposalId/reviewers/:reviewerId",
   authorize("ketua_prpm", "admin"),
   reviewerController.hapusTugasan,
 );
-router.get(
+
+proposalRouter.get(
   "/:proposalId/reviews",
   authorize("ketua_prpm", "admin", "reviewer"),
   reviewerController.getReviewsByProposal,
 );
-router.post(
+
+proposalRouter.post(
   "/:proposalId/reviews",
   authorize("reviewer"),
   validate(submitReviewSchema),
   reviewerController.submitReview,
 );
-router.post(
+
+proposalRouter.post(
   "/:proposalId/reviews/finalize",
   authorize("reviewer"),
   reviewerController.finalizeReview,
 );
 
-// ── Laporan ───────────────────────────────────────
-router.get("/:proposalId/laporan", laporanController.getByProposal);
-router.post(
+/**
+ * Laporan proposal
+ */
+proposalRouter.get("/:proposalId/laporan", laporanController.getByProposal);
+
+proposalRouter.post(
   "/:proposalId/laporan",
   authorize("dosen", "mahasiswa"),
-  upload.single("file"),           // terima file upload (opsional — bisa tetap pakai URL)
+  uploadDocument.single("file"),
   laporanController.create,
 );
-router.get("/laporan/:id/download", laporanController.download);
-router.patch(
+
+proposalRouter.get("/laporan/:id/download", laporanController.download);
+
+proposalRouter.patch(
   "/laporan/:id",
   authorize("dosen", "mahasiswa", "admin"),
   validate(updateLaporanSchema),
   laporanController.update,
 );
-router.delete(
+
+proposalRouter.delete(
   "/laporan/:id",
   authorize("dosen", "mahasiswa", "admin"),
   laporanController.delete,
 );
 
-// ── Dokumen Lampiran ──────────────────────────────
-router.get("/:proposalId/dokumen", dokumenController.getByProposal);
-router.post(
+/**
+ * Dokumen lampiran proposal
+ */
+proposalRouter.get("/:proposalId/dokumen", dokumenController.getByProposal);
+
+proposalRouter.post(
   "/:proposalId/dokumen",
   authorize("dosen", "mahasiswa"),
-  upload.single("file"),          // terima file upload (opsional — bisa tetap pakai URL)
+  uploadDocument.single("file"),
   dokumenController.create,
 );
-router.get("/dokumen/:id/download", dokumenController.download);
-router.delete(
+
+proposalRouter.get("/dokumen/:id/download", dokumenController.download);
+
+proposalRouter.delete(
   "/dokumen/:id",
   authorize("dosen", "mahasiswa", "admin"),
   dokumenController.delete,
 );
 
-export default router;
+export default proposalRouter;

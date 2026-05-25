@@ -1,8 +1,10 @@
 import bcrypt from "bcryptjs";
-import { RoleName, UserStatus } from "@prisma/client";
+import { Prisma, RoleName, UserStatus } from "@prisma/client";
 import { prisma } from "../config/prisma";
 
-const userSelect = {
+const PASSWORD_SALT_ROUNDS = 12;
+
+const USER_SELECT = {
   id: true,
   email: true,
   name: true,
@@ -21,33 +23,129 @@ const userSelect = {
   createdAt: true,
   roles: {
     select: {
-      role: { select: { name: true } },
+      role: {
+        select: {
+          name: true,
+        },
+      },
     },
   },
-} as const;
+} satisfies Prisma.UserSelect;
+
+type FindAllUsersParams = {
+  page: number;
+  limit: number;
+  search?: string;
+  role?: RoleName;
+  status?: UserStatus;
+};
+
+type UpdateProfilePayload = Partial<{
+  name: string;
+  fullName: string;
+  alamat: string;
+  kontak: string;
+  noHp: string;
+  institusi: string;
+  programStudi: string;
+  prodi: string;
+  tempatLahir: string;
+  tanggalLahir: string;
+}>;
+
+class AppError extends Error {
+  public readonly statusCode: number;
+  public readonly isOperational: boolean;
+
+  constructor(message: string, statusCode = 500) {
+    super(message);
+    this.name = new.target.name;
+    this.statusCode = statusCode;
+    this.isOperational = true;
+  }
+}
+
+class NotFoundError extends AppError {
+  constructor(message: string) {
+    super(message, 404);
+  }
+}
+
+class BadRequestError extends AppError {
+  constructor(message: string) {
+    super(message, 400);
+  }
+}
+
+function buildUserListWhereInput(
+  params: Pick<FindAllUsersParams, "search" | "role" | "status">,
+): Prisma.UserWhereInput {
+  const { search, role, status } = params;
+
+  return {
+    ...(status ? { status } : {}),
+    ...(search
+      ? {
+          OR: [
+            { name: { contains: search } },
+            { email: { contains: search } },
+            { fullName: { contains: search } },
+          ],
+        }
+      : {}),
+    ...(role
+      ? {
+          roles: {
+            some: {
+              role: {
+                name: role,
+              },
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+async function ensureUserExists(id: number) {
+  const user = await prisma.user.findUnique({
+    where: { id },
+  });
+
+  if (!user) {
+    throw new NotFoundError("User not found");
+  }
+
+  return user;
+}
+
+function buildProfileUpdateData(
+  data: UpdateProfilePayload,
+): Prisma.UserUpdateInput {
+  return {
+    ...data,
+    tanggalLahir: data.tanggalLahir ? new Date(data.tanggalLahir) : undefined,
+  };
+}
+
+async function getValidRoleRecords(roleNames: RoleName[]) {
+  const roleRecords = await prisma.role.findMany({
+    where: {
+      name: {
+        in: roleNames,
+      },
+    },
+  });
+
+  return roleRecords;
+}
 
 export const userService = {
-  async findAll(params: {
-    page: number;
-    limit: number;
-    search?: string;
-    role?: RoleName;
-    status?: UserStatus;
-  }) {
+  async findAll(params: FindAllUsersParams) {
     const { page, limit, search, role, status } = params;
     const skip = (page - 1) * limit;
 
-    const where = {
-      ...(status && { status }),
-      ...(search && {
-        OR: [
-          { name: { contains: search } },
-          { email: { contains: search } },
-          { fullName: { contains: search } },
-        ],
-      }),
-      ...(role && { roles: { some: { role: { name: role } } } }),
-    };
+    const where = buildUserListWhereInput({ search, role, status });
 
     const [users, total] = await Promise.all([
       prisma.user.findMany({
@@ -55,90 +153,104 @@ export const userService = {
         skip,
         take: limit,
         orderBy: { createdAt: "desc" },
-        select: userSelect,
+        select: USER_SELECT,
       }),
       prisma.user.count({ where }),
     ]);
 
-    return { users, total, page, limit };
+    return {
+      users,
+      total,
+      page,
+      limit,
+    };
   },
 
   async findById(id: number) {
     const user = await prisma.user.findUnique({
       where: { id },
-      select: userSelect,
+      select: USER_SELECT,
     });
-    if (!user) throw new Error("User not found");
+
+    if (!user) {
+      throw new NotFoundError("User not found");
+    }
+
     return user;
   },
 
   async updateStatus(id: number, status: UserStatus) {
+    await ensureUserExists(id);
+
     return prisma.user.update({
       where: { id },
       data: { status },
-      select: { id: true, name: true, email: true, status: true },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        status: true,
+      },
     });
   },
 
   async assignRoles(id: number, roles: RoleName[]) {
-    const user = await prisma.user.findUnique({ where: { id } });
-    if (!user) throw new Error("User not found");
+    await ensureUserExists(id);
 
-    const roleRecords = await prisma.role.findMany({
-      where: { name: { in: roles } },
-    });
+    const roleRecords = await getValidRoleRecords(roles);
 
-    await prisma.userRole.deleteMany({ where: { userId: id } });
-    await prisma.userRole.createMany({
-      data: roleRecords.map((r) => ({ userId: id, roleId: r.id })),
-    });
+    await prisma.$transaction([
+      prisma.userRole.deleteMany({
+        where: { userId: id },
+      }),
+      prisma.userRole.createMany({
+        data: roleRecords.map((role) => ({
+          userId: id,
+          roleId: role.id,
+        })),
+      }),
+    ]);
 
     return prisma.user.findUnique({
       where: { id },
-      select: userSelect,
+      select: USER_SELECT,
     });
   },
 
-  async updateProfile(
-    id: number,
-    data: Partial<{
-      name: string;
-      fullName: string;
-      alamat: string;
-      kontak: string;
-      noHp: string;
-      institusi: string;
-      programStudi: string;
-      prodi: string;
-      tempatLahir: string;
-      tanggalLahir: string;
-    }>,
-  ) {
+  async updateProfile(id: number, data: UpdateProfilePayload) {
+    await ensureUserExists(id);
+
     return prisma.user.update({
       where: { id },
-      data: {
-        ...data,
-        tanggalLahir: data.tanggalLahir
-          ? new Date(data.tanggalLahir)
-          : undefined,
-      },
-      select: userSelect,
+      data: buildProfileUpdateData(data),
+      select: USER_SELECT,
     });
   },
 
   async changePassword(id: number, oldPassword: string, newPassword: string) {
-    const user = await prisma.user.findUnique({ where: { id } });
-    if (!user) throw new Error("User not found");
+    const user = await ensureUserExists(id);
 
-    const isMatch = await bcrypt.compare(oldPassword, user.password);
-    if (!isMatch) throw new Error("Old password is incorrect");
+    const isOldPasswordValid = await bcrypt.compare(oldPassword, user.password);
 
-    const hashed = await bcrypt.hash(newPassword, 12);
-    await prisma.user.update({ where: { id }, data: { password: hashed } });
+    if (!isOldPasswordValid) {
+      throw new BadRequestError("Old password is incorrect");
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, PASSWORD_SALT_ROUNDS);
+
+    await prisma.user.update({
+      where: { id },
+      data: { password: hashedPassword },
+    });
   },
 
   async deleteUser(id: number) {
-    await prisma.user.findUniqueOrThrow({ where: { id } });
-    await prisma.user.delete({ where: { id } });
+    await prisma.user.findUniqueOrThrow({
+      where: { id },
+    });
+
+    await prisma.user.delete({
+      where: { id },
+    });
   },
 };

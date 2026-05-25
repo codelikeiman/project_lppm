@@ -2,13 +2,36 @@ import { Router } from "express";
 import { notificationController } from "../controllers/notification.controller";
 import { authenticate } from "../middlewares/auth.middleware";
 
-const router = Router();
+const notificationRouter = Router();
 
-router.use(authenticate);
+/**
+ * Semua endpoint notifikasi wajib login
+ */
+notificationRouter.use(authenticate);
 
-router.get("/", notificationController.getMy);
-router.patch("/:id/read", notificationController.markRead);
-router.patch("/read-all", notificationController.markAllRead);
-router.delete("/:id", notificationController.delete);
+/**
+ * Ambil semua notifikasi milik user yang sedang login
+ * GET /notifications
+ */
+notificationRouter.get("/", notificationController.getMy);
 
-export default router;
+/**
+ * Tandai semua notifikasi sebagai sudah dibaca
+ * Route statis diletakkan sebelum route dinamis
+ * PATCH /notifications/read-all
+ */
+notificationRouter.patch("/read-all", notificationController.markAllRead);
+
+/**
+ * Tandai satu notifikasi sebagai sudah dibaca
+ * PATCH /notifications/:id/read
+ */
+notificationRouter.patch("/:id/read", notificationController.markRead);
+
+/**
+ * Hapus satu notifikasi
+ * DELETE /notifications/:id
+ */
+notificationRouter.delete("/:id", notificationController.delete);
+
+export default notificationRouter;

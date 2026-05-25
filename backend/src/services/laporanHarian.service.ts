@@ -1,11 +1,69 @@
 import { prisma } from "../config/prisma";
 
+type CreateLaporanHarianInput = {
+  tanggal: Date;
+  kegiatan: string;
+  linkGdrive?: string;
+  dokumenNama?: string;
+  dokumenMime?: string;
+  dokumenUkuran?: number;
+  dokumenBlob?: Buffer;
+};
+
+type ServiceError = Error & {
+  status?: number;
+};
+
+const createServiceError = (message: string, status: number): ServiceError => {
+  const error = new Error(message) as ServiceError;
+  error.status = status;
+  return error;
+};
+
+const acceptedMemberWhere = (proposalId: number, userId: number) => ({
+  proposalId,
+  userId,
+  statusUndangan: "diterima" as const,
+});
+
+const verifyAcceptedProposalMember = async (
+  proposalId: number,
+  userId: number,
+) => {
+  const anggota = await prisma.proposalAnggota.findFirst({
+    where: acceptedMemberWhere(proposalId, userId),
+    select: { id: true },
+  });
+
+  if (!anggota) {
+    throw createServiceError("Anda bukan anggota proposal ini", 403);
+  }
+
+  return anggota;
+};
+
+const findOwnedLaporanOrThrow = async (id: number, userId: number) => {
+  const laporan = await prisma.laporanHarian.findUnique({
+    where: { id },
+  });
+
+  if (!laporan) {
+    throw createServiceError("Laporan tidak ditemukan", 404);
+  }
+
+  if (laporan.userId !== userId) {
+    throw createServiceError("Akses ditolak", 403);
+  }
+
+  return laporan;
+};
+
 export const laporanHarianService = {
   /**
    * Ambil semua proposal di mana mahasiswa ini adalah anggota (statusUndangan = diterima)
    */
   async getMyProposals(userId: number) {
-    const anggota = await prisma.proposalAnggota.findMany({
+    const anggotaList = await prisma.proposalAnggota.findMany({
       where: {
         userId,
         statusUndangan: "diterima",
@@ -20,21 +78,31 @@ export const laporanHarianService = {
             jenis: true,
             status: true,
             pengusul: {
-              select: { id: true, name: true, fullName: true },
+              select: {
+                id: true,
+                name: true,
+                fullName: true,
+              },
             },
             periode: {
-              select: { id: true, nama: true, tahun: true },
+              select: {
+                id: true,
+                nama: true,
+                tahun: true,
+              },
             },
           },
         },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: {
+        createdAt: "desc",
+      },
     });
 
-    return anggota.map((a) => ({
-      anggotaId: a.id,
-      peran: a.peran,
-      ...a.proposal,
+    return anggotaList.map((anggota) => ({
+      anggotaId: anggota.id,
+      peran: anggota.peran,
+      ...anggota.proposal,
     }));
   },
 
@@ -42,18 +110,13 @@ export const laporanHarianService = {
    * Ambil semua laporan harian untuk proposal tertentu oleh mahasiswa ini
    */
   async getByProposal(proposalId: number, userId: number) {
-    // Verifikasi mahasiswa adalah anggota proposal
-    const anggota = await prisma.proposalAnggota.findFirst({
-      where: { proposalId, userId, statusUndangan: "diterima" },
-    });
-    if (!anggota) {
-      throw Object.assign(new Error("Anda bukan anggota proposal ini"), {
-        status: 403,
-      });
-    }
+    await verifyAcceptedProposalMember(proposalId, userId);
 
     return prisma.laporanHarian.findMany({
-      where: { proposalId, userId },
+      where: {
+        proposalId,
+        userId,
+      },
       select: {
         id: true,
         tanggal: true,
@@ -65,7 +128,9 @@ export const laporanHarianService = {
         createdAt: true,
         updatedAt: true,
       },
-      orderBy: { tanggal: "desc" },
+      orderBy: {
+        tanggal: "desc",
+      },
     });
   },
 
@@ -75,25 +140,9 @@ export const laporanHarianService = {
   async create(
     proposalId: number,
     userId: number,
-    data: {
-      tanggal: Date;
-      kegiatan: string;
-      linkGdrive?: string;
-      dokumenNama?: string;
-      dokumenMime?: string;
-      dokumenUkuran?: number;
-      dokumenBlob?: Buffer;
-    },
+    data: CreateLaporanHarianInput,
   ) {
-    // Verifikasi mahasiswa adalah anggota proposal
-    const anggota = await prisma.proposalAnggota.findFirst({
-      where: { proposalId, userId, statusUndangan: "diterima" },
-    });
-    if (!anggota) {
-      throw Object.assign(new Error("Anda bukan anggota proposal ini"), {
-        status: 403,
-      });
-    }
+    await verifyAcceptedProposalMember(proposalId, userId);
 
     return prisma.laporanHarian.create({
       data: {
@@ -118,16 +167,12 @@ export const laporanHarianService = {
    * Download dokumen laporan harian
    */
   async getDokumen(id: number, userId: number) {
-    const laporan = await prisma.laporanHarian.findUnique({ where: { id } });
-    if (!laporan) {
-      throw Object.assign(new Error("Laporan tidak ditemukan"), { status: 404 });
-    }
-    if (laporan.userId !== userId) {
-      throw Object.assign(new Error("Akses ditolak"), { status: 403 });
-    }
+    const laporan = await findOwnedLaporanOrThrow(id, userId);
+
     if (!laporan.dokumenBlob) {
-      throw Object.assign(new Error("Dokumen tidak tersedia"), { status: 404 });
+      throw createServiceError("Dokumen tidak tersedia", 404);
     }
+
     return laporan;
   },
 
@@ -135,13 +180,10 @@ export const laporanHarianService = {
    * Hapus laporan harian
    */
   async delete(id: number, userId: number) {
-    const laporan = await prisma.laporanHarian.findUnique({ where: { id } });
-    if (!laporan) {
-      throw Object.assign(new Error("Laporan tidak ditemukan"), { status: 404 });
-    }
-    if (laporan.userId !== userId) {
-      throw Object.assign(new Error("Akses ditolak"), { status: 403 });
-    }
-    await prisma.laporanHarian.delete({ where: { id } });
+    await findOwnedLaporanOrThrow(id, userId);
+
+    await prisma.laporanHarian.delete({
+      where: { id },
+    });
   },
 };

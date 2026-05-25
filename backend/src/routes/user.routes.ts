@@ -1,45 +1,65 @@
 import { Router } from "express";
+
 import { userController } from "../controllers/user.controller";
 import { authenticate, authorize } from "../middlewares/auth.middleware";
 import { validate } from "../middlewares/validate.middleware";
 import {
-  updateUserStatusSchema,
   assignRoleSchema,
   paginationSchema,
+  updateUserStatusSchema,
 } from "../validators/user.validator";
 
-const router = Router();
+const userRouter = Router();
 
-router.use(authenticate);
+/**
+ * Semua endpoint user wajib login
+ */
+userRouter.use(authenticate);
 
-// ── Semua user authenticated: search user untuk dropdown anggota ──────────────
-// Hanya return id, name, email, programStudi — tidak ada data sensitif
-router.get("/search", userController.search);
+/**
+ * Search user untuk dropdown anggota
+ * Hanya mengembalikan data aman seperti id, name, email, dan programStudi
+ * GET /users/search
+ */
+userRouter.get("/search", userController.search);
 
-// ── Own profile (harus sebelum /:id agar tidak tertangkap sebagai param) ──────
-router.patch("/profile/me", userController.updateProfile);
-router.patch("/profile/password", userController.changePassword);
+/**
+ * Own profile routes
+ * Harus sebelum /:id agar tidak tertangkap sebagai route parameter
+ */
+userRouter.patch("/profile/me", userController.updateProfile);
+userRouter.patch("/profile/password", userController.changePassword);
 
-// ── Admin & Ketua PRPM ────────────────────────────────────────────────────────
-router.get(
+/**
+ * Admin & Ketua PRPM routes
+ */
+userRouter.get(
   "/",
   authorize("admin", "ketua_prpm"),
   validate(paginationSchema, "query"),
   userController.getAll,
 );
-router.get("/:id", authorize("admin", "ketua_prpm"), userController.getById);
-router.patch(
+
+userRouter.get(
+  "/:id",
+  authorize("admin", "ketua_prpm"),
+  userController.getById,
+);
+
+userRouter.patch(
   "/:id/status",
   authorize("admin"),
   validate(updateUserStatusSchema),
   userController.updateStatus,
 );
-router.patch(
+
+userRouter.patch(
   "/:id/roles",
   authorize("admin"),
   validate(assignRoleSchema),
   userController.assignRoles,
 );
-router.delete("/:id", authorize("admin"), userController.deleteUser);
 
-export default router;
+userRouter.delete("/:id", authorize("admin"), userController.deleteUser);
+
+export default userRouter;

@@ -1,10 +1,27 @@
 import { Request, Response, NextFunction } from "express";
+import { Prisma } from "@prisma/client";
 import { logger } from "../utils/logger";
 
+const isProduction = process.env.NODE_ENV === "production";
+
+const getErrorStatusCode = (res: Response): number => {
+  return res.statusCode !== 200 ? res.statusCode : 500;
+};
+
+const isPrismaUniqueConstraintError = (
+  error: unknown,
+): error is Prisma.PrismaClientKnownRequestError => {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2002"
+  );
+};
+
 export const notFound = (req: Request, res: Response) => {
-  res
-    .status(404)
-    .json({ success: false, message: `Route ${req.originalUrl} not found` });
+  return res.status(404).json({
+    success: false,
+    message: `Route ${req.originalUrl} not found`,
+  });
 };
 
 export const errorHandler = (
@@ -17,22 +34,21 @@ export const errorHandler = (
     message: err.message,
     stack: err.stack,
     url: req.originalUrl,
+    method: req.method,
   });
 
-  // Prisma unique constraint
-  if (err.message.includes("Unique constraint")) {
-    return res
-      .status(409)
-      .json({ success: false, message: "Resource already exists" });
+  if (isPrismaUniqueConstraintError(err)) {
+    return res.status(409).json({
+      success: false,
+      message: "Resource already exists",
+    });
   }
 
-  const statusCode = res.statusCode !== 200 ? res.statusCode : 500;
+  const statusCode = getErrorStatusCode(res);
+
   return res.status(statusCode).json({
     success: false,
-    message:
-      process.env.NODE_ENV === "production"
-        ? "Internal server error"
-        : err.message,
-    ...(process.env.NODE_ENV !== "production" && { stack: err.stack }),
+    message: isProduction ? "Internal server error" : err.message,
+    ...(isProduction ? {} : { stack: err.stack }),
   });
 };

@@ -1,86 +1,142 @@
 import { Response } from "express";
+import { z } from "zod";
+
 import { laporanHarianService } from "../services/laporanHarian.service";
 import { sendSuccess, sendError } from "../utils/response";
 import { AuthRequest } from "../types";
 
+const createLaporanHarianSchema = z.object({
+  tanggal: z.coerce.date({
+    required_error: "Tanggal dan kegiatan wajib diisi",
+    invalid_type_error: "Tanggal dan kegiatan wajib diisi",
+  }),
+  kegiatan: z
+    .string({
+      required_error: "Tanggal dan kegiatan wajib diisi",
+      invalid_type_error: "Tanggal dan kegiatan wajib diisi",
+    })
+    .trim()
+    .min(1, "Tanggal dan kegiatan wajib diisi"),
+  linkGdrive: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+});
+
+type UploadedFile = Express.Multer.File | undefined;
+
+function getAuthenticatedUserId(req: AuthRequest): number {
+  return req.user!.userId;
+}
+
+function getSingleValue(value: string | string[] | undefined): string {
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (Array.isArray(value) && value.length > 0) {
+    return value[0];
+  }
+
+  return "";
+}
+
+function parseIdParam(value: string | string[] | undefined): number {
+  return Number(getSingleValue(value));
+}
+
+function getUploadedFile(req: AuthRequest): UploadedFile {
+  return (req as AuthRequest & { file?: Express.Multer.File }).file;
+}
+
+function buildCreatePayload(body: unknown, file?: Express.Multer.File) {
+  const parsed = createLaporanHarianSchema.safeParse(body);
+
+  if (!parsed.success) {
+    return {
+      ok: false as const,
+    };
+  }
+
+  const { tanggal, kegiatan, linkGdrive } = parsed.data;
+
+  return {
+    ok: true as const,
+    data: {
+      tanggal,
+      kegiatan,
+      linkGdrive,
+      ...(file
+        ? {
+            dokumenNama: file.originalname,
+            dokumenMime: file.mimetype,
+            dokumenUkuran: file.size,
+            dokumenBlob: file.buffer,
+          }
+        : {}),
+    },
+  };
+}
+
 export const laporanHarianController = {
-  /**
-   * GET /mahasiswa/laporan-harian/proposals
-   * Daftar proposal di mana user ini adalah anggota (statusUndangan=diterima)
-   */
   async getMyProposals(req: AuthRequest, res: Response) {
-    const result = await laporanHarianService.getMyProposals(req.user!.userId);
+    const userId = getAuthenticatedUserId(req);
+    const result = await laporanHarianService.getMyProposals(userId);
+
     return sendSuccess(res, "Proposals fetched", result);
   },
 
-  /**
-   * GET /mahasiswa/laporan-harian/:proposalId
-   * List laporan harian untuk proposal tertentu
-   */
   async getByProposal(req: AuthRequest, res: Response) {
-    const result = await laporanHarianService.getByProposal(
-      Number(req.params.proposalId),
-      req.user!.userId,
-    );
+    const proposalId = parseIdParam(req.params.proposalId);
+    const userId = getAuthenticatedUserId(req);
+
+    const result = await laporanHarianService.getByProposal(proposalId, userId);
+
     return sendSuccess(res, "Laporan harian fetched", result);
   },
 
-  /**
-   * POST /mahasiswa/laporan-harian/:proposalId
-   * Buat laporan harian (support file upload)
-   */
   async create(req: AuthRequest, res: Response) {
-    const { tanggal, kegiatan, linkGdrive } = req.body;
+    const proposalId = parseIdParam(req.params.proposalId);
+    const userId = getAuthenticatedUserId(req);
+    const file = getUploadedFile(req);
 
-    if (!tanggal || !kegiatan) {
+    const payload = buildCreatePayload(req.body, file);
+
+    if (!payload.ok) {
       return sendError(res, "Tanggal dan kegiatan wajib diisi", 400);
     }
 
-    const file = (req as any).file as Express.Multer.File | undefined;
-
     const result = await laporanHarianService.create(
-      Number(req.params.proposalId),
-      req.user!.userId,
-      {
-        tanggal: new Date(tanggal),
-        kegiatan,
-        linkGdrive: linkGdrive || undefined,
-        ...(file && {
-          dokumenNama: file.originalname,
-          dokumenMime: file.mimetype,
-          dokumenUkuran: file.size,
-          dokumenBlob: file.buffer,
-        }),
-      },
+      proposalId,
+      userId,
+      payload.data,
     );
+
     return sendSuccess(res, "Laporan harian berhasil dibuat", result, 201);
   },
 
-  /**
-   * GET /mahasiswa/laporan-harian/dokumen/:id
-   * Download file dokumen laporan harian
-   */
   async getDokumen(req: AuthRequest, res: Response) {
-    const laporan = await laporanHarianService.getDokumen(
-      Number(req.params.id),
-      req.user!.userId,
-    );
+    const laporanId = parseIdParam(req.params.id);
+    const userId = getAuthenticatedUserId(req);
+
+    const laporan = await laporanHarianService.getDokumen(laporanId, userId);
+
     res.setHeader(
       "Content-Disposition",
       `inline; filename="${laporan.dokumenNama}"`,
     );
     res.setHeader("Content-Type", laporan.dokumenMime!);
-    res.send(laporan.dokumenBlob);
+
+    return res.send(laporan.dokumenBlob);
   },
 
-  /**
-   * DELETE /mahasiswa/laporan-harian/:id
-   */
   async delete(req: AuthRequest, res: Response) {
-    await laporanHarianService.delete(
-      Number(req.params.id),
-      req.user!.userId,
-    );
+    const laporanId = parseIdParam(req.params.id);
+    const userId = getAuthenticatedUserId(req);
+
+    await laporanHarianService.delete(laporanId, userId);
+
     return sendSuccess(res, "Laporan harian berhasil dihapus");
   },
 };
